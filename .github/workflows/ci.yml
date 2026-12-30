@@ -4,8 +4,9 @@
 # in a throwaway Compose "staging" stack for live integration tests. Build does
 # not wait for tests, so every stage reports its findings in one run; branch
 # protection requires all gate jobs to pass before merge. On main, publish
-# then pushes that same tested image to GitHub Container Registry (Continuous
-# Delivery: every published image is releasable, deploying it stays manual).
+# then pushes that same tested image to GitHub Container Registry, and deploy
+# starts it on the public demo server (Continuous Deployment: every change that
+# passes all gates on main goes live without a manual step).
 name: ci
 
 on:
@@ -273,3 +274,50 @@ jobs:
           fi
           digest=$(docker buildx imagetools inspect "$sha_tag" | awk '/^Digest:/ {print $2}')
           { echo "### Published image"; echo "- \`$sha_tag\`"; echo "- digest \`$digest\`"; } >> "$GITHUB_STEP_SUMMARY"
+
+  deploy:
+    needs: publish
+    runs-on: ubuntu-latest
+    # Longer than the slowest deployment plus rollback in deploy/deploy.sh
+    timeout-minutes: 15
+    # One deployment at a time, and never stop one halfway. queue: max keeps all
+    # waiting deployments; by default a newly queued one cancels the waiting one
+    concurrency:
+      group: deploy-demo
+      cancel-in-progress: false
+      queue: max
+    environment:
+      name: demo
+      # Same host as DEPLOY_HOST below
+      url: http://vitaltrack-14ccfd.austriaeast.cloudapp.azure.com
+    env:
+      DEPLOY_HOST: vitaltrack-14ccfd.austriaeast.cloudapp.azure.com
+      # Public host key: SSH refuses to connect if another server answers
+      DEPLOY_HOST_KEY: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM7sqnY8MYNsT9pcM+gZlbCKydIQTCqjDtAlGNfzN02R
+    steps:
+      - name: Deploy the published image (deploy/deploy.sh on the server)
+        id: deploy
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # A late or re-run older run must not replace a newer version
+          # (separate assignment, so a failed API call fails the job)
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          if [ "$latest" != "$GITHUB_SHA" ]; then
+            echo "::warning::Not deployed: main has moved on to $latest"
+            echo "### Not deployed: main has moved on" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          umask 077
+          mkdir -p ~/.ssh
+          echo "$DEPLOY_HOST $DEPLOY_HOST_KEY" > ~/.ssh/known_hosts
+          echo "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
+          # The server only accepts a commit sha from this key, no other command
+          ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=20 \
+            "deploy@$DEPLOY_HOST" "$GITHUB_SHA"
+          echo "### Deployed \`$GITHUB_SHA\` to http://$DEPLOY_HOST" >> "$GITHUB_STEP_SUMMARY"
+          echo "deployed=true" >> "$GITHUB_OUTPUT"
+      - name: Public site is healthy
+        if: steps.deploy.outputs.deployed == 'true'
+        run: curl --fail --silent --show-error --retry 5 --retry-all-errors --max-time 10 "http://$DEPLOY_HOST/health"
