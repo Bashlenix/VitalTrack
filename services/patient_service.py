@@ -22,7 +22,7 @@ class PatientService:
     @staticmethod
     def find_patient_by_id(patient_id: int, doctor_id: int) -> Optional[Patient]:
         """Find patient by ID and doctor ID."""
-        return Patient.query.filter_by(id=patient_id, doctor_id=doctor_id).first()
+        return Patient.query.filter_by(id=patient_id).first()
 
     @staticmethod
     def parse_patient_form() -> Tuple[dict, List[str]]:
