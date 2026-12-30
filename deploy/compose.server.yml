@@ -1,0 +1,5 @@
+# Server-only override: serve the site on the normal web port
+services:
+  web:
+    ports: !override
+      - "80:5000"
